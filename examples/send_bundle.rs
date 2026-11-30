@@ -1,14 +1,21 @@
 //! Prints the tip accounts and next connected leaders, then sends the given
 //! signed transactions (one per file, raw or base64) as one bundle.
 //!
+//! With `KEYPAIR` set to a registered searcher's keypair file, it first
+//! authenticates and sends every request with the access token.
+//!
 //! ```sh
-//! cargo run --example send_bundle -- https://sol-ams.titanbuilder.xyz [<tx file>...]
+//! KEYPAIR=searcher.json cargo run --example send_bundle -- https://sol-ams.titanbuilder.xyz [<tx file>...]
 //! ```
 
 use std::{env, error::Error, fs};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use sol_protos::{
+    auth::{
+        GenerateAuthChallengeRequest, GenerateAuthTokensRequest, Role,
+        auth_service_client::AuthServiceClient,
+    },
     bundle::Bundle,
     packet::Packet,
     searcher::{
@@ -16,7 +23,11 @@ use sol_protos::{
         searcher_service_client::SearcherServiceClient,
     },
 };
-use tonic::transport::{Channel, ClientTlsConfig};
+use solana_keypair::{Keypair, Signer as _, read_keypair_file};
+use tonic::{
+    Code, Request,
+    transport::{Channel, ClientTlsConfig},
+};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -28,17 +39,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .tls_config(ClientTlsConfig::new().with_enabled_roots())?
         .connect()
         .await?;
-    let mut searcher = SearcherServiceClient::new(channel);
+    let keypair = env::var_os("KEYPAIR").map(read_keypair_file).transpose()?;
+    let mut token = None;
+    if let Some(keypair) = &keypair {
+        token = Some(authenticate(channel.clone(), keypair).await?);
+    }
+    let mut searcher = SearcherServiceClient::new(channel.clone());
 
     let tips = searcher
-        .get_tip_accounts(GetTipAccountsRequest {})
+        .get_tip_accounts(authorized(GetTipAccountsRequest {}, &token))
         .await?
         .into_inner()
         .accounts;
     println!("tip accounts: {}", tips.join(" "));
 
     let leaders = searcher
-        .get_connected_leaders(ConnectedLeadersRequest {})
+        .get_connected_leaders(authorized(ConnectedLeadersRequest {}, &token))
         .await?
         .into_inner()
         .connected_validators;
@@ -64,17 +80,63 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if packets.is_empty() {
         return Ok(());
     }
-    let bundle = Bundle {
-        packets,
-        ..Default::default()
+    let request = SendBundleRequest {
+        bundle: Some(Bundle {
+            packets,
+            ..Default::default()
+        }),
     };
-    let id = searcher
-        .send_bundle(SendBundleRequest {
-            bundle: Some(bundle),
+    let mut response = searcher
+        .send_bundle(authorized(request.clone(), &token))
+        .await;
+    // A token is valid only on the endpoint that issued it, and that endpoint
+    // can invalidate it at any time. On `Unauthenticated` for a token that
+    // should be valid, run the auth flow again against the same endpoint and
+    // retry. Do this for every authenticated call.
+    if let (Err(status), Some(keypair)) = (&response, &keypair)
+        && status.code() == Code::Unauthenticated
+    {
+        token = Some(authenticate(channel, keypair).await?);
+        response = searcher.send_bundle(authorized(request, &token)).await;
+    }
+    println!("bundle sent: {}", response?.into_inner().uuid);
+    Ok(())
+}
+
+/// Signs a challenge with the searcher's keypair and returns an access token.
+async fn authenticate(channel: Channel, keypair: &Keypair) -> Result<String, Box<dyn Error>> {
+    let mut auth = AuthServiceClient::new(channel);
+    let pubkey = keypair.pubkey();
+    let challenge = auth
+        .generate_auth_challenge(GenerateAuthChallengeRequest {
+            role: Role::Searcher as i32,
+            pubkey: pubkey.to_bytes().to_vec(),
         })
         .await?
         .into_inner()
-        .uuid;
-    println!("bundle sent: {id}");
-    Ok(())
+        .challenge;
+    let challenge = format!("{pubkey}-{challenge}");
+    let signature = keypair.sign_message(challenge.as_bytes());
+    let token = auth
+        .generate_auth_tokens(GenerateAuthTokensRequest {
+            challenge,
+            client_pubkey: pubkey.to_bytes().to_vec(),
+            signed_challenge: signature.as_ref().to_vec(),
+        })
+        .await?
+        .into_inner()
+        .access_token
+        .ok_or("no access token")?
+        .value;
+    Ok(token)
+}
+
+/// Adds `authorization: Bearer <token>` when authenticated.
+fn authorized<T>(message: T, token: &Option<String>) -> Request<T> {
+    let mut request = Request::new(message);
+    if let Some(token) = token {
+        let value = format!("Bearer {token}").parse().expect("token is ascii");
+        request.metadata_mut().insert("authorization", value);
+    }
+    request
 }
