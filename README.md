@@ -52,6 +52,9 @@ base64 files) as one bundle:
 cargo run --example send_bundle -- https://sol-ams.titanbuilder.xyz tx1 tx2
 ```
 
+With `KEYPAIR=<keypair file>`, it authenticates as that searcher first and runs
+the auth flow again if the endpoint rejects its token.
+
 Reuse one connection rather than reconnecting per bundle.
 
 Other languages: compile `protos/` with any protobuf toolchain, or use a Jito

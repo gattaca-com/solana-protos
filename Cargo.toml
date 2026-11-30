@@ -15,6 +15,7 @@ tonic-prost-build = "0.14.6"
 
 [dev-dependencies]
 base64 = "0.22"
+solana-keypair = "4.0.1"
 tokio = { version = "1", features = ["macros", "rt"] }
 # selects the rustls crypto provider the example needs for TLS
 tonic = { version = "0.14.6", features = ["tls-ring"] }
