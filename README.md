@@ -18,7 +18,7 @@ tipping, tip accounts and rate limits.
 
 | Method                        | Description                                              |
 | ----------------------------- | -------------------------------------------------------- |
-| `SendBundle`                  | Send a bundle of 1 to 5 signed transactions.             |
+| `SendBundle`                  | Send a bundle of 1 to 10 signed transactions.            |
 | `SendTransaction`             | Send a single signed transaction.                        |
 | `GetConnectedLeaders`         | Connected validators and their upcoming leader slots.    |
 | `GetConnectedLeadersRegioned` | The same, grouped by region.                             |
